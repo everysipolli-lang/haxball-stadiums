@@ -1,0 +1,153 @@
+//------------------------------------------------------------
+// HAXBALL FULL MOD - NICK: meme
+//------------------------------------------------------------
+const room = HBInit({
+  roomName: "Haxball PRO MOD - Full",
+  maxPlayers: 30,
+  public: true,
+  noPlayer: false
+});
+
+// CONFIG REFEREE
+const refereeName = "meme";
+const refereeColor = 0xFFFF00; // amarillo
+const refereeTag = " (REF)";
+const refereeAvatar = "👑";
+
+// VARIABLES GLOBALES
+let playersData = {};
+let lastTouch = null;
+let varActive = false;
+let lastGoalData = null;
+let replayFrames = [];
+let penaltyActive = false;
+let matchTime = 300; // 5 min
+let extraTime = 60; // 1 min extra
+let matchInterval = null;
+let extraInterval = null;
+
+// FUNCIONES AUXILIARES
+function send(msg) { room.sendAnnouncement(msg, null, refereeColor); }
+function narrador(msg) { room.sendAnnouncement("🎙️ NARRADOR: " + msg, null, 0xFFFFFF, "normal", 1); }
+
+// INICIALIZAR JUGADOR
+function initPlayerData(player) {
+  playersData[player.id] = { id: player.id, name: player.name, team: 0, goals:0, assists:0, yellow:0, red:false };
+}
+
+// TARJETAS
+function giveYellow(playerId) {
+  if (!playersData[playerId]) return;
+  playersData[playerId].yellow++;
+  send(playersData[playerId].name + " recibe 🟨");
+  if (playersData[playerId].yellow >= 2) giveRed(playerId);
+}
+function giveRed(playerId) {
+  if (!playersData[playerId]) return;
+  send(playersData[playerId].name + " expulsado 🟥 (20s)");
+  try { room.setPlayerDiscProperties(playerId, { x:10000, y:10000 }); } catch(e){}
+  setTimeout(() => { try { room.setPlayerDiscProperties(playerId, { x:0, y:0 }); } catch(e){} }, 20000);
+}
+
+// EVENTOS DE JUGADORES
+room.onPlayerJoin = player => { initPlayerData(player); send("Bienvenido " + player.name + "!"); };
+room.onPlayerLeave = player => { delete playersData[player.id]; };
+room.onPlayerBallKick = player => { lastTouch = player.id; };
+
+// CHAT COMMANDS
+room.onPlayerChat = function(player, message) {
+  const msg = message.toLowerCase();
+
+  // COMANDO REFEREE
+  if (msg === "refeere!" && player.name === refereeName) {
+    room.setPlayerAdmin(player.id, true);
+    try { room.setPlayerAvatar(player.id, refereeAvatar); } catch(e){}
+    try { room.setPlayerName(player.id, player.name + refereeTag); } catch(e){}
+    send("👑 " + player.name + " ha sido nombrado árbitro (REF)");
+    return false;
+  }
+
+  // CHAT AMARILLO REFEREE
+  if (player.name === refereeName || player.name.includes(refereeTag)) {
+    room.sendAnnouncement("👑 (REF) " + player.name + ": " + message, null, refereeColor);
+    return false;
+  }
+
+  // VAR
+  if ((msg === "valid!" || msg === "anular!") && player.admin) {
+    if (!varActive) { send("No hay VAR activo."); return false; }
+    if (msg === "valid!") { varActive = false; room.pauseGame(false); send("✔️ GOL VALIDADO"); narrador("El árbitro confirma el gol."); return false; }
+    if (msg === "anular!") { varActive = false; room.pauseGame(false); send("❌ GOL ANULADO"); narrador("El árbitro anula el gol."); return false; }
+  }
+
+  // CONTROL PARTIDO
+  if (msg === "stop!" && player.admin) { room.pauseGame(true); send("⏸️ Partido pausado"); return false; }
+  if (msg === "play!" && player.admin) { room.pauseGame(false); send("▶️ Partido reanudado"); return false; }
+
+  // TARJETAS
+  if (msg.startsWith("y!") && player.admin) { let id = parseInt(msg.split("!")[1]); giveYellow(id); return false; }
+  if (msg.startsWith("r!") && player.admin) { let id = parseInt(msg.split("!")[1]); giveRed(id); return false; }
+
+  // PENALES
+  if (msg === "penalty blue!" && player.admin) { startPenalty(2); return false; }
+  if (msg === "penalty red!" && player.admin) { startPenalty(1); return false; }
+
+  return true;
+};
+
+// FUNCION PENAL
+function startPenalty(team) {
+  if (penaltyActive) return;
+  penaltyActive = true;
+  send("⚽ Penal para " + (team===1?"RED":"BLUE"));
+  narrador("¡Atención! Penal decisivo.");
+  room.pauseGame(true);
+
+  let countdown = 3;
+  const interval = setInterval(()=>{
+    if(countdown<=0){ clearInterval(interval); narrador("¡PATEA!"); room.pauseGame(false); penaltyActive=false; return; }
+    narrador("Cuenta regresiva: " + countdown + "...");
+    countdown--;
+  },1000);
+}
+
+// GOLES
+room.onTeamGoal = function(team) {
+  if (team===1) narrador("¡GOOOL del equipo RED!");
+  else narrador("¡GOOOL del equipo BLUE!");
+  if(lastTouch && playersData[lastTouch]) playersData[lastTouch].goals++;
+  if(!varActive){ varActive=true; lastGoalData={team:team,replay:replayFrames.slice()}; room.pauseGame(true); send("🔎 VAR REVISANDO…"); send("Admin: valid! para validar, anular! para anular"); }
+};
+
+// TIMER PARTIDO
+function startMatchTimer() {
+  matchTime=300;
+  matchInterval=setInterval(()=>{
+    if(matchTime<=0){ clearInterval(matchInterval); startExtraTime(); return; }
+    if(matchTime%60===0) send("⏳ Quedan "+(matchTime/60)+" minutos");
+    matchTime--;
+  },1000);
+}
+
+function startExtraTime() {
+  send("⏱️ 1 MINUTO EXTRA");
+  narrador("Tiempo añadido por el árbitro.");
+  extraTime=60;
+  extraInterval=setInterval(()=>{
+    if(extraTime<=0){ clearInterval(extraInterval); room.stopGame(); send("🔔 FINAL DEL PARTIDO"); narrador("Partido terminado."); return; }
+    if(extraTime===30) send("⏳ 30 segundos de tiempo extra");
+    extraTime--;
+  },1000);
+}
+
+room.onGameStart = ()=>{ send("▶️ Comienza el partido 5 min"); narrador("Que gane el mejor."); startMatchTimer(); };
+room.onGameStop = ()=>{ if(matchInterval) clearInterval(matchInterval); if(extraInterval) clearInterval(extraInterval); };
+
+// CANCHA CAMP NOU 11v11 (simple)
+room.setCustomStadium(JSON.stringify({
+  name:"Camp Nou 11v11",
+  width:420,height:200,bg:{type:"grass",width:420,height:200},
+  vertexes:[],segments:[],
+  goals:[{p0:[-420,60],p1:[-420,-60],team:"red"},{p0:[420,60],p1:[420,-60],team:"blue"}],
+  discs:[{x:-420,y:0,radius:8,invMass:0,color:"FF0000"},{x:420,y:0,radius:8,invMass:0,color:"0000FF"}]
+}));
